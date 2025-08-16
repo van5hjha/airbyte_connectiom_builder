@@ -15,34 +15,53 @@ def health_check(request):
         return Response({"status" : "Error", "detail" : str(e)})
 
 class ConnectorsAPI(APIView):
-    def post(self,request):
+    def post(self, request):
         try:
             source_config = request.data.get("source_config")
             source_name = request.data.get("source_name")
-            source_id = request.data.get("source_id")
-            if not source_config:
-                return Response({"Error":"source_config is required"}, status=status.HTTP_400_BAD_REQUEST)
-            user_dest = request.data.get("destination")
+            source_def_id = request.data.get("source_id")  # This is Airbyte's sourceDefinitionId
 
-            destination = user_dest if user_dest else default_dest
-        
+            if not source_config or not source_name or not source_def_id:
+                return Response({"error": "Missing required source fields"}, status=status.HTTP_400_BAD_REQUEST)
+
+            user_dest = request.data.get("destination")
+            destination_config = user_dest if user_dest else default_dest
 
             source = create_source(
                 name=source_name,
                 config=source_config,
-                source_def_id=source_id
+                source_def_id=source_def_id
             )
-            
-            destination = create_destination(
-                name=destination["name"],
-                config=destination["config"],
-                dest_def_id=destination["dest_def_id"]
-            )
+            source_id = source.get("sourceId")
 
-            return Response(
-                {"status": "ok", "source": source, "destination": destination},
-                status=status.HTTP_201_CREATED
+            destination = create_destination(
+                name=destination_config["name"],
+                config=destination_config["config"],
+                dest_def_id=destination_config["dest_def_id"]
             )
+            destination_id = destination.get("destinationId")
+
+            schema = airbyte_post("/sources/discover_schema", {"sourceId": source_id})
+
+            connection_payload = {
+                "name": f"{source_name} to {destination_config['name']}",
+                "sourceId": source_id,
+                "destinationId": destination_id,
+                "syncCatalog": schema.get("catalog"),
+                "scheduleType": "manual",  # Can be 'basic' for scheduled syncs
+                "namespaceDefinition": "destination",
+                "namespaceFormat": "${SOURCE_NAMESPACE}"
+            }
+            connection = airbyte_post("/connections/create", connection_payload)
+            connection_id = connection.get("connectionId")
+
+            return Response({
+                "status": "ok",
+                "sourceId": source_id,
+                "destinationId": destination_id,
+                "connectionId": connection_id
+            }, status=status.HTTP_201_CREATED)
+
         except Exception as e:
             return Response({"status": "error", "detail": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         
